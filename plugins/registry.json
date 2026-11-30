@@ -35,6 +35,7 @@
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "kafka",
       "name": "Kafka",
       "version": "0.1.5",
@@ -63,11 +64,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "445f2579d01e84e4f148a22d25b5a3068e7c5670cdad80367471d7bfe3061a74"
+        "sha256": "6d7b013ec7bd09909db1754b18acb7d5442be5ffbac0f054ef709ffffa3ac625"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "llama-cpp",
       "name": "llama.cpp",
       "version": "0.2.11",
@@ -96,11 +98,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "f3f0613a57c1609658254615b419760dedf58080400072da2ce154907d49f4bb"
+        "sha256": "b143b2a9a209411ebb06ab7ac75ab2bc9e45ff8e89641e2eebc1e6199f0a003d"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "opensearch",
       "name": "OpenSearch",
       "version": "0.1.1",
@@ -129,11 +132,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "6984bca614c0ec41c8f676cd6a543174942f109484242f0b0fa37178b3b5b9ac"
+        "sha256": "beede0c4f86b6e2632c46f361e2fa89ca2a5c261cc24a04076797d90355d49bb"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "mssql",
       "name": "SQL Server",
       "version": "0.1.14",
@@ -160,11 +164,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "b683ec6e658274f1623892d6df6caf8cb940cdc0e1ec825ae166a820ff4333a1"
+        "sha256": "5d18d41fad566de13e674a03220e984fa079456dba4bdf59a288f3dbcde60e6e"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "dameng",
       "name": "Dameng DM8",
       "version": "0.1.9",
@@ -191,11 +196,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "51ae078b451e2774c15d08c9cbba0b5f42cd22b55eeeb9cb4447cf929dcf39d5"
+        "sha256": "5c0ba202dcf6d84727f1afa8d274b8b0b40eff5900f9a793e3c30b6ea9706659"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "command-shortcuts",
       "name": "Command Shortcuts",
       "version": "0.1.3",
@@ -224,11 +230,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "f21cb4f056a360cd59ea5b7ef914882c09283d04fb68cc08a10c3f27c7841f30"
+        "sha256": "1b2ebfee18f467f8c2e412b6d3a5fe9cc13ac4f7201fd53fa1c586f6407ba275"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "mysql-cluster",
       "name": "MySQL Cluster",
       "version": "0.1.17",
@@ -257,11 +264,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "0b55403939d8af886aa26701b9a9d54a20b40e1ab2b2f3094b47ef6a78dbfab6"
+        "sha256": "c5393c2a6e1600e1888852e10f60ccbfb3352a0ed25b927a3ad7490cd0f65926"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "mariadb-cluster",
       "name": "MariaDB Cluster",
       "version": "0.1.2",
@@ -290,11 +298,12 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "5997ad5aebfba359789633e57967f95a314c32da7a23dcf0ae7d2de59e5b8ff6"
+        "sha256": "489f67c8cc2472f4bb4dcfbfebe299519ed32fce77026cd97f9e72c3ee3dbb50"
       },
       "official": true
     },
     {
+      "apiVersion": 1,
       "id": "samwaf",
       "name": "SamWaf",
       "version": "0.1.1",
@@ -323,7 +332,74 @@
       ],
       "artifact": {
         "url": "",
-        "sha256": "8264ea145f1b080f3a998f684828f1860d455cd0fe29e9ac05c0803239e1fa97"
+        "sha256": "29233bd91e4c9e83f33b2e3a73871483d9190e5048a201c0326349bed6d21d16"
+      },
+      "official": true
+    },
+    {
+      "apiVersion": 2,
+      "id": "ai-memory",
+      "name": "AI Memory",
+      "version": "0.1.5",
+      "description": {
+        "en": "Persistent local memory for AI coding agents via MCP. Save and retrieve preferences, project knowledge, and development decisions across sessions. Includes global and project-scoped memories, a 3D memory map, search and editing, one-click setup for supported clients, plus backup, restore, and project path reassociation.",
+        "zh": "为 AI 编程助手提供持久化的本地记忆，通过 MCP 保存和检索用户偏好、项目知识及开发决策，减少跨会话重复说明。支持全局记忆与项目隔离、3D 星图浏览、记忆搜索与编辑、主流客户端一键接入，以及备份恢复和项目目录重关联。"
+      },
+      "author": "FlyEnv",
+      "module": {
+        "typeFlag": "ai-memory",
+        "moduleType": "ai",
+        "label": "AI Memory",
+        "isService": false,
+        "isTray": false,
+        "platform": [
+          "Windows",
+          "macOS",
+          "Linux"
+        ]
+      },
+      "platforms": [
+        "Windows",
+        "macOS",
+        "Linux"
+      ],
+      "artifact": {
+        "url": "",
+        "sha256": "1b33ea01564426e03961c21c758a69db02a41516ceafe553d6cd0632a280ccf2"
+      },
+      "official": true
+    },
+    {
+      "apiVersion": 1,
+      "id": "ntp-server",
+      "name": "NTP Server",
+      "version": "0.1.7",
+      "description": {
+        "en": "Run a local NTP server with upstream sync, frozen time, or a running time offset for development and testing.",
+        "zh": "本地 NTP 服务，支持上游校时、冻结时间和持续走时的时间偏移，用于开发与测试。"
+      },
+      "author": "FlyEnv",
+      "module": {
+        "typeFlag": "ntp-server",
+        "moduleType": "other",
+        "label": "NTP Server",
+        "asideIndex": 72,
+        "isService": true,
+        "isTray": true,
+        "platform": [
+          "Windows",
+          "macOS",
+          "Linux"
+        ]
+      },
+      "platforms": [
+        "Windows",
+        "macOS",
+        "Linux"
+      ],
+      "artifact": {
+        "url": "",
+        "sha256": "3f45f4a22ac7b687fc90db070b3df2a7abf32a46b8604bd97d61e938b4d97107"
       },
       "official": true
     }

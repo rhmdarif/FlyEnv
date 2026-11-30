@@ -4,7 +4,21 @@ import {
   writePerformanceLog
 } from '@shared/PerformanceDiagnostics'
 import { utilityProcess } from 'electron'
-import { cpus } from 'os'
+import { PluginWorkerRegistry } from './PluginWorkerRegistry'
+import type { ForkPluginSnapshot } from '@shared/plugin/PluginRuntime'
+import { constants, cpus } from 'os'
+import { currentServiceStopContext, withServiceStopContext } from '@shared/ServiceStopContext'
+import ServiceProcessManager from './ServiceProcess'
+import { HomebrewOperationCoordinator } from './HomebrewOperationCoordinator'
+import type {
+  BrewFormulaSnapshot,
+  BrewPackageAction,
+  BrewPackageProgress,
+  BrewPackageResult
+} from '../../fork/module/Brew/UpgradeTypes'
+import { brewEnvironment, formulaName } from '../../fork/module/Brew/UpgradeCatalog'
+import { quotePosixShell } from '@shared/Gvm'
+import { nodePtyRuntime } from './lazy/OptionalRuntimes'
 import { fetchStopProcessListLocal } from '@shared/StopProcessList'
 import { appDebugLog } from '@shared/utils'
 import EnvSync from '@shared/EnvSync'
@@ -40,6 +54,23 @@ type Callback = (...args: any) => void
 const CupCount = cpus().length
 
 export class ForkManager {
+  readonly pluginWorkers = new PluginWorkerRegistry(
+    () => ((global.Server as any)?.Plugins ?? {}) as ForkPluginSnapshot,
+    () => {
+      const worker = this.createForkItem(TRANSIENT_FORK_IDLE_TIMEOUT_MS, false, true)
+      worker._on = this._on
+      return worker
+    }
+  )
+
+  closePluginWorker(module: string) {
+    return this.pluginWorkers.close(module)
+  }
+
+  reopenPluginWorker(module: string) {
+    return this.pluginWorkers.reopen(module)
+  }
+
   file: string
   forks: Array<ForkItem> = []
   ftpsrvFork?: ForkItem
@@ -88,7 +119,162 @@ export class ForkManager {
   private languageSnapshotProvider?: () => LanguageRuntimePayload
   // 注入主进程唯一协调器；独立服务 fork 与普通池共享授权队列。
   windowsPrivilegeBridge?: WindowsPrivilegeBridge
+  private brewTerminalId?: string
+  private readonly brewFlights = new Set<Promise<unknown>>()
+  private homebrewCoordinator?: HomebrewOperationCoordinator
+  private get homebrew() {
+    if (!this.homebrewCoordinator) {
+      this.homebrewCoordinator = new HomebrewOperationCoordinator({
+        inspect: (formula) => this.brewQuery('inspectUpgrade', formula),
+        idle: async (snapshot) => {
+          await Promise.all([
+            ServiceProcessManager.waitForAcceptedLifecycles(),
+            Promise.allSettled([...this.rawLifecycleRequests])
+          ])
+          this.homebrew.assertKnownStarts(snapshot, [...this.unknownServiceStarts.values()])
+        },
+        running: () =>
+          Object.entries(ServiceProcessManager.servicePID).flatMap(([module, entries]) =>
+            entries
+              .filter((entry) => !entry.companion)
+              .map((entry) => ({
+                module,
+                generation: entry.generation,
+                item: { ...entry.item, pid: entry.pid }
+              }))
+          ),
+        run: (id, action, snapshot, progress) => this.runBrewPackage(id, action, snapshot, progress)
+      })
+      ServiceProcessManager.installationStartGuard = (module, target) =>
+        this.homebrew.assertStart(module, target)
+    }
+    return this.homebrewCoordinator
+  }
+
+  private async brewQuery(command: string, ...args: unknown[]) {
+    const result: any = await this.send('brew', command, ...args)
+    if (result?.code !== 0) throw new Error(result?.msg || 'Homebrew inspection failed')
+    return result.data
+  }
+
+  private runBrewPackage(
+    id: string,
+    action: BrewPackageAction,
+    snapshot: BrewFormulaSnapshot,
+    progress: (data: BrewPackageProgress) => void
+  ): Promise<BrewPackageResult> {
+    let logs = ''
+    let key: string | undefined
+    let submitted = false
+    const flight: Promise<BrewPackageResult> = (async () => {
+      const environment = Object.entries(brewEnvironment({}, true)).map(
+        ([name, value]) => `${name}=${value}`
+      )
+      // Keep brew as a bare command so the terminal's PATH selects it, as in 4.20.2.
+      // The recorded identity describes the installation inspected during preparation.
+      const args = [
+        ...environment,
+        'brew',
+        action,
+        '--formula',
+        '--verbose',
+        formulaName(snapshot.formula)
+      ]
+      const command = `exec /usr/bin/env ${args.map(quotePosixShell).join(' ')}`
+      const terminal = await nodePtyRuntime.load()
+      if (this.serviceLifecycleClosing) throw new Error('Application is shutting down')
+      key = await terminal.initNodePty()
+      if (this.serviceLifecycleClosing) {
+        terminal.stop(key)
+        throw new Error('Application is shutting down')
+      }
+      // Homebrew shares the global NodePTY lifecycle and the existing XTerm input/resize/stop channels.
+      const result = await terminal.execAndWait(key, [command], {
+        onStarted: () => {
+          submitted = true
+          this.brewTerminalId = key
+          progress({ terminalId: key! })
+        },
+        onOutput: (data) => {
+          logs = (logs + data).slice(-65536)
+        }
+      })
+      const { exitCode, signal, canceled } = result
+      const signalName = signal
+        ? (Object.entries(constants.signals).find(([, value]) => value === signal)?.[0] ??
+          String(signal))
+        : null
+      const code = signal ? null : exitCode
+      return {
+        operationId: id,
+        action,
+        identity: snapshot.identity,
+        code,
+        signal: signalName,
+        canceled,
+        logs,
+        outcome: code === 0 && !canceled ? 'succeeded' : 'failed',
+        error: canceled
+          ? 'Homebrew command was terminated'
+          : code !== 0
+            ? `Homebrew exited with ${signalName ?? code}`
+            : undefined
+      } satisfies BrewPackageResult
+    })()
+      .catch((error): BrewPackageResult => ({
+        operationId: id,
+        action,
+        outcome: submitted ? 'unknown' : 'failed',
+        error: String(error),
+        logs
+      }))
+      .finally(() => {
+        if (this.brewTerminalId === key) this.brewTerminalId = undefined
+        this.brewFlights.delete(flight)
+      })
+    this.brewFlights.add(flight)
+    return flight
+  }
+
+  private cancelBrewTerminalForShutdown() {
+    if (this.brewTerminalId) nodePtyRuntime.peek()?.stop(this.brewTerminalId)
+  }
+
+  private homebrewRequest(action: string, param: any[]) {
+    return new ForkPromise(async (resolve, reject, on) => {
+      try {
+        let data: unknown
+        if (
+          ['prepareUpgrade', 'beginUpgrade', 'executeUpgrade'].includes(action) &&
+          process.platform !== 'darwin' &&
+          process.platform !== 'linux'
+        )
+          throw new Error('Homebrew upgrades require macOS or Linux')
+        if (action === 'prepareUpgrade')
+          data = await this.homebrew.prepareUpgrade(param[0], param[1])
+        else if (action === 'beginUpgrade') data = await this.homebrew.beginUpgrade(param[0])
+        else if (action === 'executeUpgrade')
+          data = await this.homebrew.execute(param[0], (msg) => on({ code: 200, msg }))
+        else if (action === 'cancelPendingUpgrade') data = this.homebrew.cancelPending(param[0])
+        else if (action === 'packageOperation') {
+          if (!['install', 'uninstall'].includes(param[0]))
+            throw new Error('Invalid Homebrew action')
+          const snapshot = await this.brewQuery('packageSnapshot', param[1])
+          data = await this.homebrew.mutate(param[0], snapshot, (msg) => on({ code: 200, msg }))
+        }
+        resolve({ code: 0, data })
+      } catch (error) {
+        reject(error)
+      }
+    })
+  }
+
   private serviceLifecycleClosing = false
+  private readonly unknownServiceStarts = new Map<
+    string,
+    { module: string; item: { bin?: string } }
+  >()
+  private readonly rawLifecycleRequests = new Set<Promise<void>>()
   private readonly serviceLifecycleRequests = new Set<Promise<void>>()
 
   constructor(file: string) {
@@ -113,12 +299,13 @@ export class ForkManager {
     return this.stopProcessListCache.get()
   }
 
-  private createForkItem(idleTimeoutMs: number, primary = false) {
+  private createForkItem(idleTimeoutMs: number, primary = false, dedicated = false) {
     return new ForkItem(
       this.file,
       {
         idleTimeoutMs,
         primary,
+        dedicated,
         forkProcess: (forkFile) => utilityProcess.fork(forkFile)
       },
       this.envSyncBridge,
@@ -149,7 +336,8 @@ export class ForkManager {
         this.dnsFork,
         this.ollamaChatFork,
         this.llamaCppModelFork,
-        ...this.forks
+        ...this.forks,
+        ...(this.pluginWorkers.workers() as ForkItem[])
       ].filter((item): item is ForkItem => !!item)
     )
     for (const fork of forks) {
@@ -170,7 +358,8 @@ export class ForkManager {
       this.ftpsrvFork,
       this.dnsFork,
       this.ollamaChatFork,
-      ...this.forks
+      ...this.forks,
+      ...(this.pluginWorkers.workers() as ForkItem[])
     ])) {
       if (!fork || fork.childExited) continue
       try {
@@ -195,26 +384,102 @@ export class ForkManager {
         reject(new Error('Application is shutting down'))
       )
     }
+    if (serviceLifecycleAction(module, param[0]) === 'start') {
+      try {
+        this.homebrewCoordinator?.assertStart(module, param[1])
+      } catch (error) {
+        return new ForkPromise((_resolve, reject) => reject(error))
+      }
+    }
+    if (module === 'brew') {
+      if (
+        [
+          'prepareUpgrade',
+          'beginUpgrade',
+          'executeUpgrade',
+          'cancelPendingUpgrade',
+          'packageOperation'
+        ].includes(param[0])
+      )
+        return this.homebrewRequest(param[0], param.slice(1))
+    }
+    if (param[0] === 'stopService' && !currentServiceStopContext()?.target) {
+      let target
+      try {
+        target = this.homebrewCoordinator?.stopTarget(module, param[1])
+      } catch (error) {
+        return new ForkPromise((_resolve, reject) => reject(error))
+      }
+      if (target)
+        return new ForkPromise(async (resolve, reject, on) => {
+          try {
+            const context = currentServiceStopContext()
+            const processList = context?.processList ?? (await this.fetchStopProcessListSnapshot())
+            const result = await withServiceStopContext(
+              { processList, reason: context?.reason ?? 'stop', target },
+              () => this.send(...args).on(on)
+            )
+            resolve(result)
+          } catch (error) {
+            reject(error)
+          }
+        })
+    }
     // 启动（含伴随服务 open*）可能增加进程：受理前和终态都撤销旧列表。
     // stop 不在此清表，才能让同一轮并行停止共享首次发现；退出确认仍使用新查询。
-    const invalidatesProcessList = serviceLifecycleAction(module, param[0]) === 'start'
+    const lifecycleAction = serviceLifecycleAction(module, param[0])
+    const lifecycleTarget = param[1]
+    const rawStart = lifecycleAction === 'start' && !hasServiceLifecyclePermit()
+    const invalidatesProcessList = lifecycleAction === 'start'
     if (invalidatesProcessList) this.invalidateStopProcessList('service-start-request')
+    const rememberUnknownStart = () => {
+      const bin = typeof lifecycleTarget?.bin === 'string' ? lifecycleTarget.bin : undefined
+      this.unknownServiceStarts.set(JSON.stringify([module, bin]), { module, item: { bin } })
+    }
     const track = (request: any) => {
       // 退出也等待已受理 hosts/配置等非生命周期请求，避免直接销毁 worker 截断写入。
       // then 回调在微任务中执行，届时 settled 已完成初始化，可安全引用自身做清理。
       const settled: Promise<void> = Promise.resolve(request).then(
-        () => {
+        (info: any) => {
+          // Raw starts have no IPC/MCP registration consumer. Consume the fork's
+          // declared stop contract before releasing the admission drain.
+          if (invalidatesProcessList && info?.outcome === 'unknown') rememberUnknownStart()
+          try {
+            if (
+              rawStart &&
+              info?.code === 0 &&
+              info.data?.['APP-Service-Start-PID'] &&
+              Array.isArray(info.data['APP-Service-Stop-Args'])
+            ) {
+              ServiceProcessManager.addPid(
+                module,
+                String(info.data['APP-Service-Start-PID']),
+                info.data['APP-Service-Start-Item'] ?? lifecycleTarget,
+                info.data['APP-Service-Stop-Args'],
+                info.data['APP-Service-Stop-Companion'] === true
+              )
+            }
+          } catch {
+            rememberUnknownStart()
+          }
           if (invalidatesProcessList) this.invalidateStopProcessList('service-start-settled')
           this.serviceLifecycleRequests.delete(settled)
+          this.rawLifecycleRequests.delete(settled)
         },
         () => {
-          // 启动失败也可能留下短暂子进程，不能只在成功分支撤销旧查询。
+          // A rejected transport cannot establish whether the external start occurred.
+          if (invalidatesProcessList) rememberUnknownStart()
           if (invalidatesProcessList) this.invalidateStopProcessList('service-start-settled')
           this.serviceLifecycleRequests.delete(settled)
+          this.rawLifecycleRequests.delete(settled)
         }
       )
       this.serviceLifecycleRequests.add(settled)
+      if (lifecycleAction) this.rawLifecycleRequests.add(settled)
       return request
+    }
+    if (this.pluginWorkers.isDedicated(module)) {
+      return track(this.pluginWorkers.dispatch(module, param[0], param.slice(1)))
     }
     if (module === 'ftp-srv') {
       if (!this.ftpsrvFork) {
@@ -295,9 +560,13 @@ export class ForkManager {
   /** 关闭全部原始请求入口，已受理操作仍可凭异步许可完成。 */
   beginServiceLifecycleShutdown() {
     this.serviceLifecycleClosing = true
+    this.pluginWorkers.beginShutdown()
+    this.cancelBrewTerminalForShutdown()
   }
 
   async drainServiceLifecycleRequests() {
+    // Package admission waits for the shared terminal's actual exit.
+    await Promise.allSettled([...this.brewFlights])
     try {
       await waitForServiceDrain(
         (async () => {
@@ -322,7 +591,8 @@ export class ForkManager {
       this.ftpsrvFork,
       this.dnsFork,
       this.ollamaChatFork,
-      ...this.forks
+      ...this.forks,
+      ...(this.pluginWorkers.workers() as ForkItem[])
     ])) {
       fork?.cancelPendingRequests(reason)
     }
@@ -335,7 +605,8 @@ export class ForkManager {
         this.dnsFork,
         this.ollamaChatFork,
         this.llamaCppModelFork,
-        ...this.forks
+        ...this.forks,
+        ...(this.pluginWorkers.workers() as ForkItem[])
       ].filter((item): item is ForkItem => !!item && !item.childExited)
     )
     return Promise.all([...forks].map((fork) => fork.sendLanguage(message)))
@@ -348,7 +619,8 @@ export class ForkManager {
         this.dnsFork,
         this.ollamaChatFork,
         this.llamaCppModelFork,
-        ...this.forks
+        ...this.forks,
+        ...(this.pluginWorkers.workers() as ForkItem[])
       ].filter((item): item is ForkItem => !!item && !item.childExited)
     )
     for (const fork of forks) {
@@ -359,7 +631,12 @@ export class ForkManager {
   }
 
   async destroy() {
-    await this.binVersionCacheStore.flush()
+    await Promise.allSettled([...this.brewFlights])
+    // Independent workers still close when another worker or cache flush fails.
+    const cleanup = await Promise.allSettled([
+      this.pluginWorkers.closeAll(),
+      this.binVersionCacheStore.flush()
+    ])
     this.unsubscribeEnvSync()
     EnvSync.setProvider(undefined)
     this.dnsFork?.destroy()
@@ -369,5 +646,7 @@ export class ForkManager {
     this.forks.forEach((fork) => {
       fork.destroy()
     })
+    const failure = cleanup.find((result) => result.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
   }
 }

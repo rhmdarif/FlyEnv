@@ -1,4 +1,5 @@
 {
+  "pluginToolsRefresh": "After changing plugin tools, refresh or reconnect your MCP client to update its tool list.",
   "title": "MCP Server",
   "description": "Run FlyEnv as an MCP Server so AI coding tools (Claude Code, Cursor, Cline, ...) can read your local environment and control services.",
   "service": "Server",
@@ -7,6 +8,9 @@
   "stopped": "Stopped",
   "host": "Host",
   "token": "Token",
+  "allowedBrowserOrigins": "Allowed browser origins",
+  "allowedBrowserOriginsTip": "Enter the web app’s scheme, host and port, then press Enter. Each MCP request requires the Bearer token.",
+  "invalidBrowserOrigin": "Enter an exact HTTP or HTTPS origin, such as http://127.0.0.1:9931.",
   "autoStart": "Auto Start",
   "autoStartTip": "Start the MCP Server automatically when FlyEnv launches.",
   "independentService": "Independent Service",
@@ -15,6 +19,7 @@
   "allowRemoteTip": "When off, the server only listens on 127.0.0.1. Turning this on exposes FlyEnv control to your network — use with caution.",
   "allowRemoteWarning": "This will allow non-loopback clients on your network to control FlyEnv via MCP. Only enable it if you understand the risk.",
   "enabledTools": "Enabled Tools",
+  "builtinTools": "Built-in",
   "copyConfig": "Copy Config",
   "copied": "Copied",
   "addToClient": "Add to {client}",

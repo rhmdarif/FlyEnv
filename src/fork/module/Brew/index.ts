@@ -1,6 +1,8 @@
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { Base } from '../Base'
+import { getUpgradeCatalog, inspectUpgrade, getBrewIdentity, formulaName } from './UpgradeCatalog'
+import EnvSync from '@shared/EnvSync'
 import { execPromiseWithEnv, spawnPromiseWithEnv, copyFile, unlink, chmod } from '../../Fn'
 import { ForkPromise } from '@shared/ForkPromise'
 import type { SoftInstalled } from '@shared/app'
@@ -8,6 +10,44 @@ import type { SoftInstalled } from '@shared/app'
 class Brew extends Base {
   constructor() {
     super()
+  }
+
+  getUpgradeCatalog(formulas: string[], installedOnly = false) {
+    return new ForkPromise(async (resolve, reject) => {
+      try {
+        resolve(
+          await getUpgradeCatalog(
+            global.Server.BrewBin!,
+            formulas,
+            await EnvSync.sync(),
+            installedOnly
+          )
+        )
+      } catch (error) {
+        reject(error)
+      }
+    })
+  }
+
+  inspectUpgrade(name: string) {
+    return new ForkPromise(async (resolve, reject) => {
+      try {
+        resolve(await inspectUpgrade(global.Server.BrewBin!, name, await EnvSync.sync()))
+      } catch (error) {
+        reject(error)
+      }
+    })
+  }
+
+  packageSnapshot(name: string) {
+    return new ForkPromise(async (resolve, reject) => {
+      try {
+        const identity = await getBrewIdentity(global.Server.BrewBin!, await EnvSync.sync())
+        resolve({ identity, formula: formulaName(name), affectedRacks: [identity.cellar] })
+      } catch (error) {
+        reject(error)
+      }
+    })
   }
 
   addTap(name: string) {

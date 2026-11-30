@@ -11,6 +11,7 @@ import { AppStartErrorCallback } from '../app'
 import TrayManager from './TrayManager'
 import logger from '../core/Logger'
 import { createScaledPageOptions } from './PageOptions'
+import WindowPresentation from './WindowPresentation'
 
 const defaultBrowserOptions: BrowserWindowConstructorOptions = {
   titleBarStyle: 'hiddenInset',
@@ -53,6 +54,7 @@ export default class WindowManager extends EventEmitter {
   userConfig: any
   windows: { [key: string]: BrowserWindow }
   willQuit: boolean
+  private presentation = new WindowPresentation()
   trayManager?: TrayManager | undefined
 
   constructor(options: { [key: string]: any } = {}) {
@@ -67,6 +69,7 @@ export default class WindowManager extends EventEmitter {
 
   setWillQuit(flag: boolean) {
     this.willQuit = flag
+    if (flag) this.getWindowList().forEach((window) => this.presentation.cancel(window))
   }
 
   getPageOptions(page: string) {
@@ -88,6 +91,10 @@ export default class WindowManager extends EventEmitter {
     const pageOptions = this.getPageOptions(page)
     trayBrowserOptions.webPreferences!.preload = join(global.Server.Static!, 'preload/preload.js')
     window = new BrowserWindow(trayBrowserOptions)
+    if (isMacOS()) {
+      // otherwise opening the popup switches to the Space of the main window
+      window.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
+    }
     this.trayManager!.attachWindow(window)
     window.webContents.on('before-input-event', (event, input) => {
       if ((input.control || input.meta) && input.key.toLowerCase() === 'r') {
@@ -118,8 +125,7 @@ export default class WindowManager extends EventEmitter {
     const { hidden } = options
     let window = this.windows[page]
     if (window) {
-      window.show()
-      window.focus()
+      void this.showWindow(page)
       console.log('openWindow !!!')
       return window
     }
@@ -191,6 +197,7 @@ export default class WindowManager extends EventEmitter {
     const win = this.getWindow(page)
     this.removeWindow(page)
     if (win) {
+      this.presentation.dispose(win)
       win.removeAllListeners()
       if (!win.isDestroyed()) {
         win.destroy()
@@ -282,14 +289,10 @@ export default class WindowManager extends EventEmitter {
 
   showWindow(page: string) {
     const window = this.getWindow(page)
-    if (!window || window.isDestroyed()) {
+    if (this.willQuit || !window || window.isDestroyed()) {
       return
     }
-    window.show()
-    console.log('showWindow !!!')
-    if (isMacOS()) {
-      app.dock?.show?.()?.catch()
-    }
+    return this.presentation.show(window, page === 'index')
   }
 
   hideWindow(page: string) {
@@ -297,12 +300,14 @@ export default class WindowManager extends EventEmitter {
     if (!window || window.isDestroyed()) {
       return
     }
+    this.presentation.cancel(window)
     window.hide()
   }
 
   hideAllWindow() {
     this.getWindowList().forEach((window) => {
       if (window && !window.isDestroyed()) {
+        this.presentation.cancel(window)
         window.hide()
       }
     })
@@ -310,13 +315,13 @@ export default class WindowManager extends EventEmitter {
 
   toggleWindow(page: string) {
     const window = this.getWindow(page)
-    if (!window || window.isDestroyed()) {
+    if (this.willQuit || !window || window.isDestroyed()) {
       return
     }
-    if (window.isVisible()) {
-      window.hide()
+    if (window.isVisible() || this.presentation.isPending(window)) {
+      this.hideWindow(page)
     } else {
-      window.show()
+      void this.showWindow(page)
       console.log('toggleWindow !!!')
     }
   }

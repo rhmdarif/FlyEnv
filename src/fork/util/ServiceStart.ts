@@ -542,9 +542,14 @@ export async function serviceStartSpawn(
       let timer: NodeJS.Timeout | undefined = undefined
 
       // 关键：检测启动后的早期崩溃（例如 Token 错误导致 1-2 秒内退出）
-      const startupExitHandler = () => {
+      const startupExitHandler = (code: number | null, signal: NodeJS.Signals | null) => {
         clearTimeout(timer)
-        reject(new Error(I18nT('fork.startFail')))
+        // The outer catch adds only this invocation's stderr; reading here would include old runs.
+        reject(
+          new Error(
+            `${I18nT('fork.startFail')}\nexit code: ${code ?? 'null'}, signal: ${signal ?? 'none'}`
+          )
+        )
       }
       cp.on('exit', startupExitHandler)
 

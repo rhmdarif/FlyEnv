@@ -1,10 +1,10 @@
 import { EventEmitter } from 'events'
-import { app, Menu, session } from 'electron'
+import { app, dialog, Menu, session } from 'electron'
 import ExceptionHandler from './core/ExceptionHandler'
 import logger from './core/Logger'
 import Application from './Application'
 import type { CallbackFn } from '@shared/app.d'
-import { appDebugLog, isLinux, isMacOS, isWindows } from '@shared/utils'
+import { appDebugLog, isLinux, isWindows } from '@shared/utils'
 import { AppStartFlagChech } from './app'
 
 export default class Launcher extends EventEmitter {
@@ -27,10 +27,8 @@ export default class Launcher extends EventEmitter {
     } else {
       app.on('second-instance', (event, argv, workingDirectory) => {
         logger.warn('second-instance====>', argv, workingDirectory)
-        global.application.showPage('index')
-        if (isMacOS()) {
-          app.dock?.show()?.catch()
-        }
+        // 初始化完成后，首次启动会打开主窗口。
+        global.application?.showPage('index')
       })
       callback()
     }
@@ -80,15 +78,21 @@ export default class Launcher extends EventEmitter {
 
   handelAppReady() {
     app.on('ready', async () => {
-      console.log('app on ready !!!!!!')
-      await this.loadDebugExtension()
-      const application = new Application()
-      await application.init()
-      global.application = application
-      application.start('index')
-      application.on('ready', () => {})
-      if (isWindows() || isLinux()) {
-        Menu.setApplicationMenu(null)
+      try {
+        console.log('app on ready !!!!!!')
+        await this.loadDebugExtension()
+        const application = new Application()
+        await application.init()
+        global.application = application
+        application.start('index')
+        application.on('ready', () => {})
+        if (isWindows() || isLinux()) {
+          Menu.setApplicationMenu(null)
+        }
+      } catch (error) {
+        logger.error('[FlyEnv] Startup failed:', error)
+        dialog.showErrorBox('FlyEnv', error instanceof Error ? error.message : String(error))
+        app.quit()
       }
     })
 
@@ -97,9 +101,6 @@ export default class Launcher extends EventEmitter {
       if (global.application) {
         logger.info('[FlyEnv] activate')
         global.application.showPage('index')
-        if (isMacOS()) {
-          app.dock?.show()?.catch()
-        }
       }
     })
   }
