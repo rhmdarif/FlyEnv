@@ -1,4 +1,6 @@
+import { configureMCPClient } from './clientConfig'
 import IPC from '@/util/IPC'
+import { MCP_BUILTIN_RUNTIME_TOOLS, type MCPRuntimeTool } from '@shared/mcpRuntimeCatalog'
 import { reactiveBind } from '@/util/Index'
 import { clipboard } from '@/util/NodeFn'
 import { MessageError, MessageSuccess } from '@/util/Element'
@@ -36,6 +38,7 @@ export interface MCPConfig {
   enabledTools: string[]
   approval: Record<string, MCPApprovalPolicy>
   allowRemote: boolean
+  allowedOrigins: string[]
   maskSecrets: boolean
 }
 
@@ -44,6 +47,8 @@ export const ALL_TOOLS: string[] = [...MCP_ALL_TOOLS]
 export const RISKY_TOOLS: string[] = [...MCP_RISKY_TOOLS]
 
 class MCP {
+  tools: MCPRuntimeTool[] = [...MCP_BUILTIN_RUNTIME_TOOLS]
+  private toolsSequence = 0
   loading = false
   starting = false
   running = false
@@ -58,18 +63,33 @@ class MCP {
     enabledTools: [...MCP_DEFAULT_ENABLED_TOOLS],
     approval: { ...MCP_DEFAULT_APPROVAL },
     allowRemote: false,
+    allowedOrigins: [],
     maskSecrets: false
   }
 
   init() {
+    this.fetchTools()
     this.fetchConfig()
     this.fetchStatus()
     this.fetchBridgePath()
   }
 
+  fetchTools() {
+    const sequence = ++this.toolsSequence
+    const call = IPC.send('mcp:listTools')
+    const timer = setTimeout(() => IPC.off(call.key), 30_000)
+    call.then((key: string, res: any) => {
+      if (res?.code === 200) return
+      clearTimeout(timer)
+      IPC.off(key)
+      if (sequence === this.toolsSequence && res?.code === 0 && Array.isArray(res.data))
+        this.tools = res.data
+    })
+  }
+
   fetchConfig() {
     this.loading = true
-    IPC.send('mcp:getConfig').then((key: string, res: any) => {
+    IPC.sendSensitive('mcp:getConfig').then((key: string, res: any) => {
       IPC.off(key)
       if (res?.code === 0 && res?.data) {
         this.config = { ...this.config, ...res.data }
@@ -79,7 +99,7 @@ class MCP {
   }
 
   fetchStatus() {
-    IPC.send('mcp:status').then((key: string, res: any) => {
+    IPC.sendSensitive('mcp:status').then((key: string, res: any) => {
       IPC.off(key)
       if (res?.code === 0 && res?.data) {
         this.running = !!res.data.running
@@ -97,14 +117,24 @@ class MCP {
   }
 
   saveConfig(patch: Partial<MCPConfig>) {
-    return new Promise((resolve) => {
-      IPC.send('mcp:setConfig', JSON.parse(JSON.stringify(patch))).then((key: string, res: any) => {
-        IPC.off(key)
-        if (res?.code === 0 && res?.data) {
-          this.config = { ...this.config, ...res.data }
+    return new Promise<boolean>((resolve) => {
+      IPC.sendSensitive('mcp:setConfig', JSON.parse(JSON.stringify(patch))).then(
+        (key: string, res: any) => {
+          IPC.off(key)
+          if (res?.code === 0 && res?.data) {
+            this.config = { ...this.config, ...res.data }
+            resolve(true)
+            return
+          }
+          const message = res?.msg
+          MessageError(
+            message === 'mcp.invalidBrowserOrigin'
+              ? I18nT(message)
+              : (message ?? I18nT('base.fail'))
+          )
+          resolve(false)
         }
-        resolve(true)
-      })
+      )
     })
   }
 
@@ -115,7 +145,16 @@ class MCP {
         return
       }
       this.starting = true
-      IPC.send('mcp:start').then((key: string, res: any) => {
+      const call = IPC.sendSensitive('mcp:start')
+      const timer = setTimeout(() => {
+        IPC.off(call.key)
+        this.starting = false
+        MessageError(I18nT('base.fail'))
+        resolve(false)
+      }, 90_000)
+      call.then((key: string, res: any) => {
+        if (res?.code === 200) return
+        clearTimeout(timer)
         IPC.off(key)
         this.starting = false
         if (res?.code === 0) {
@@ -126,6 +165,24 @@ class MCP {
           MessageError(res?.msg ?? I18nT('base.fail'))
           resolve(false)
         }
+      })
+    })
+  }
+  setToolsEnabled(names: string[], enabled: boolean): Promise<boolean> {
+    return new Promise((resolve) => {
+      const call = IPC.sendSensitive('mcp:setToolsEnabled', names, enabled)
+      const timer = setTimeout(() => {
+        IPC.off(call.key)
+        resolve(false)
+      }, 30_000)
+      call.then((key: string, response: any) => {
+        if (response?.code === 200) return
+        clearTimeout(timer)
+        IPC.off(key)
+        if (response?.code === 0 && Array.isArray(response.data?.enabledTools)) {
+          this.config.enabledTools = response.data.enabledTools
+          resolve(true)
+        } else resolve(false)
       })
     })
   }
@@ -153,13 +210,10 @@ class MCP {
   }
 
   toggleTool(tool: string, on: boolean) {
-    const set = new Set(this.config.enabledTools)
-    if (on) {
-      set.add(tool)
-    } else {
-      set.delete(tool)
-    }
-    this.saveConfig({ enabledTools: Array.from(set) })
+    return this.setToolsEnabled([tool], on).then((success) => {
+      if (!success) MessageError(I18nT('base.fail'))
+      return success
+    })
   }
 
   setApproval(tool: string, policy: MCPApprovalPolicy) {
@@ -197,37 +251,15 @@ class MCP {
     })
   }
 
-  /** 一键把 FlyEnv 注册进某个 AI CLI 的 MCP 列表（复用现有 addMcp） */
-  addToClient(
-    clientFlag: 'claudeCode' | 'codex' | 'openCode' | 'kimi' | 'antigravity' | 'copilotCli'
-  ) {
-    // 各 CLI 对 HTTP/SSE 型 MCP 的 type 标识不同
-    const typeMap: Record<typeof clientFlag, string> = {
-      claudeCode: 'http',
-      codex: 'http',
-      openCode: 'remote',
-      kimi: 'http',
-      antigravity: 'http',
-      copilotCli: 'http'
-    }
-    return new Promise((resolve) => {
-      IPC.send(
-        `app-fork:${clientFlag}`,
-        'addMcp',
-        'flyenv',
-        typeMap[clientFlag],
-        this.serverUrl,
-        this.config.token
-      ).then((key: string, res: any) => {
-        IPC.off(key)
-        if (res?.code === 0) {
-          MessageSuccess(I18nT('base.success'))
-        } else {
-          MessageError(res?.msg ?? I18nT('base.fail'))
-        }
-        resolve(res?.code === 0)
-      })
+  /** Register FlyEnv through the shared client-config operation. */
+  async addToClient(clientFlag: MCPHttpClientFlag) {
+    const result = await configureMCPClient(clientFlag, {
+      serverUrl: this.serverUrl,
+      token: this.config.token
     })
+    if (result.success) MessageSuccess(I18nT('base.success'))
+    else MessageError(I18nT('base.fail'))
+    return result.success
   }
 }
 
